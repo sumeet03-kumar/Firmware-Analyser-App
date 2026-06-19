@@ -7,6 +7,7 @@ Tests for the Flask HTTP routes defined in app.py:
 import time
 import pytest
 import io
+from unittest.mock import patch
 
 from app import _jobs, _jobs_lock
 from conftest import make_zip, FIRMWARE_CONTENT_WITH_TOKENS, FIRMWARE_CONTENT_NO_TOKENS
@@ -63,6 +64,16 @@ class TestAnalyzeSync:
         zip_bytes = make_zip({'f.txt': 'x'})
         resp = _upload(client, '/analyze', io.BytesIO(zip_bytes), field='data')
         assert resp.status_code == 400
+
+    def test_analyze_exception_returns_500(self, client):
+        """Test that unhandled exceptions in analyze_firmware return 500 with error message."""
+        zip_bytes = make_zip({'f.txt': FIRMWARE_CONTENT_WITH_TOKENS})
+        with patch('app.analyze_firmware', side_effect=ValueError('Simulated analysis error')):
+            resp = _upload(client, '/analyze', io.BytesIO(zip_bytes))
+        assert resp.status_code == 500
+        body = resp.get_json()
+        assert 'error' in body
+        assert 'Simulated analysis error' in body['error']
 
 
 # POST /analyze/async

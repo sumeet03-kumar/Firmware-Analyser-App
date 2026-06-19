@@ -1,11 +1,15 @@
-import os
+import csv
 import io
-import zipfile
+import json
+import os
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 import time
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
+from analyzer import analyze_firmware
 from app import _safe_extract, _extract_and_analyze, _run, _jobs, _jobs_lock
 from conftest import make_zip, FIRMWARE_CONTENT_WITH_TOKENS, FIRMWARE_CONTENT_NO_TOKENS
 
@@ -146,3 +150,47 @@ class TestRun:
         assert job['status'] == 'error'
         assert job['error'] is not None
         assert job['result'] is None
+
+
+class TestAnalyzeFirmware:
+    def test_csv_sort_order(self, tmp_path):
+        (tmp_path / 'a.txt').write_text(
+            '<Tkn001ABCDETkn> <Tkn002XYZABTkn> <Tkn002XYZABTkn>'
+        )
+        (tmp_path / 'b.txt').write_text('<Tkn001ABCDETkn>')
+
+        csv_path = str(tmp_path / 'out.csv')
+        analyze_firmware(str(tmp_path), csv_path)
+
+        with open(csv_path, newline='') as f:
+            rows = list(csv.reader(f))
+
+        assert rows[0] == ['Path', 'Token', 'Occurrences'], 'Header row mismatch'
+        assert rows[1] == ['a.txt', '<Tkn001ABCDETkn>', '1'], 'a.txt occ=1 should be first'
+        assert rows[2] == ['a.txt', '<Tkn002XYZABTkn>', '2'], 'a.txt occ=2 should be second'
+        assert rows[3] == ['b.txt', '<Tkn001ABCDETkn>', '1'], 'b.txt should follow a.txt'
+        assert len(rows) == 4, 'Unexpected extra rows in CSV'
+
+    def test_csv_sort_token_tiebreak(self, tmp_path):
+        (tmp_path / 'c.txt').write_text('<Tkn002XYZABTkn> <Tkn001ABCDETkn>')
+
+        csv_path = str(tmp_path / 'out.csv')
+        analyze_firmware(str(tmp_path), csv_path)
+
+        with open(csv_path, newline='') as f:
+            rows = list(csv.reader(f))
+
+        assert rows[1][1] == '<Tkn001ABCDETkn>', 'Lower token name should sort first'
+        assert rows[2][1] == '<Tkn002XYZABTkn>', 'Higher token name should sort second'
+
+    def test_stdout_prints_json_totals(self, tmp_path, capsys):
+        (tmp_path / 'f.txt').write_text(
+            '<Tkn001ABCDETkn> <Tkn001ABCDETkn> <Tkn002XYZABTkn>'
+        )
+
+        csv_path = str(tmp_path / 'out.csv')
+        analyze_firmware(str(tmp_path), csv_path)
+
+        captured = capsys.readouterr()
+        printed = json.loads(captured.out.strip())
+        assert printed == {'<Tkn001ABCDETkn>': 2, '<Tkn002XYZABTkn>': 1}
